@@ -37,17 +37,42 @@ extension LoomAsepriteDocument {
             throw LoomAsepriteError("aseprite frames composite to more than \(LoomAseprite.maxComposite >> 20) MB")
         }
         let tree = LayerTree(self)
+        let whole = CompositeRect(left: 0, top: 0, right: width, bottom: height)
         guard drawnPixels(tree) <= LoomAseprite.maxDrawn else { throw LoomAsepriteError("aseprite cels cover more than \(LoomAseprite.maxDrawn) pixels in total") }
         let colors = indexedColors(clearing: transparentIndex), backgroundColors = indexedColors(clearing: nil)
         for frame in frames {
             var canvas = [UInt32](repeating: 0, count: cells), cels = [[Cel]](repeating: [], count: layers.count)
             for cel in frame.cels where tree.isShown[cel.layer] { cels[cel.layer].append(cel) }
-            try compose(tree.top, of: tree, cels: cels, colors: (colors, backgroundColors), into: &canvas)
+            let groupBounds = pictureBounds(tree, cels: cels, whole: whole)
+            try compose(tree.top, of: tree, cels: cels, colors: (colors, backgroundColors), groupBounds: groupBounds, area: whole, into: &canvas)
             body(frame, canvas)
         }
     }
 
-    private func compose(_ siblings: [Int], of tree: LayerTree, cels: [[Cel]], colors: (clear: [UInt32], background: [UInt32]), into canvas: inout [UInt32]) throws {
+    // A group picture is transparent outside the union of its visible cels.
+    // Compute clipped bounds once per frame, folding children into their parents.
+    private func pictureBounds(_ tree: LayerTree, cels: [[Cel]], whole: CompositeRect) -> [CompositeRect] {
+        guard tree.needsPicture.contains(true) else { return [] }
+        var bounds = [CompositeRect](repeating: .empty, count: layers.count)
+        for layer in layers.indices where tree.group[layer] != nil && tree.children[layer].isEmpty {
+            for cel in cels[layer] {
+                guard let source = resolvedCel(cel, chain: 0) else { continue }
+                bounds[layer].include(CompositeRect(
+                    left: max(whole.left, cel.x), top: max(whole.top, cel.y),
+                    right: min(whole.right, cel.x + source.width), bottom: min(whole.bottom, cel.y + source.height)
+                ))
+            }
+        }
+        for layer in layers.indices.reversed() {
+            if let parent = tree.group[layer] {
+                let child = bounds[layer]
+                bounds[parent].include(child)
+            }
+        }
+        return bounds
+    }
+
+    private func compose(_ siblings: [Int], of tree: LayerTree, cels: [[Cel]], colors: (clear: [UInt32], background: [UInt32]), groupBounds: [CompositeRect], area: CompositeRect, into canvas: inout [UInt32]) throws {
         var items: [(order: Int, zIndex: Int, layer: Int, cel: Cel?)] = []
         for (order, layer) in siblings.enumerated() {
             if tree.children[layer].isEmpty {
@@ -66,13 +91,27 @@ extension LoomAsepriteDocument {
             }
             if let cel = item.cel, let source {
                 guard depth != 8 || !palette.isEmpty else { throw LoomAsepriteError("aseprite indexed sprite is missing its palette chunk") }
-                draw(source, placedAs: cel, colors: layer.isBackground ? colors.background : colors.clear, mode: mode, into: &canvas)
+                draw(source, placedAs: cel, colors: layer.isBackground ? colors.background : colors.clear, mode: mode, area: area, into: &canvas)
             } else if !tree.needsPicture[item.layer] {
-                try compose(tree.children[item.layer], of: tree, cels: cels, colors: colors, into: &canvas)
+                try compose(tree.children[item.layer], of: tree, cels: cels, colors: colors, groupBounds: groupBounds, area: area, into: &canvas)
             } else {
-                var picture = [UInt32](repeating: 0, count: canvas.count), blender = Blender(opacity: Float(layer.opacity) / 255, mode: mode)
-                try compose(tree.children[item.layer], of: tree, cels: cels, colors: colors, into: &picture)
-                for i in picture.indices where picture[i] != 0 { canvas[i] = blender.draw(picture[i], over: canvas[i]) }
+                let region = groupBounds[item.layer]
+                var picture = [UInt32](repeating: 0, count: region.width * region.height), blender = Blender(opacity: Float(layer.opacity) / 255, mode: mode)
+                // Still validate the contents of an empty/off-canvas group exactly as before.
+                try compose(tree.children[item.layer], of: tree, cels: cels, colors: colors, groupBounds: groupBounds, area: region, into: &picture)
+                guard !region.isEmpty else { continue }
+                if region == area {
+                    for i in picture.indices where picture[i] != 0 { canvas[i] = blender.draw(picture[i], over: canvas[i]) }
+                    continue
+                }
+                for row in 0 ..< region.height {
+                    let from = row * region.width
+                    let to = (region.top + row - area.top) * area.width + region.left - area.left
+                    for column in 0 ..< region.width where picture[from + column] != 0 {
+                        let index = to + column
+                        canvas[index] = blender.draw(picture[from + column], over: canvas[index])
+                    }
+                }
             }
         }
     }
@@ -103,9 +142,12 @@ extension LoomAsepriteDocument {
         return cel
     }
 
-    private func draw(_ source: Cel, placedAs cel: Cel, colors: [UInt32], mode: LoomAsepriteBlendMode, into canvas: inout [UInt32]) {
-        let columns = max(0, -cel.x) ..< max(0, -cel.x, min(source.width, width - cel.x))
-        let rows = max(0, -cel.y) ..< max(0, -cel.y, min(source.height, height - cel.y))
+    private func draw(_ source: Cel, placedAs cel: Cel, colors: [UInt32], mode: LoomAsepriteBlendMode, area: CompositeRect, into canvas: inout [UInt32]) {
+        guard !area.isEmpty else { return }
+        let firstColumn = max(0, area.left - cel.x)
+        let firstRow = max(0, area.top - cel.y)
+        let columns = firstColumn ..< max(firstColumn, min(source.width, area.right - cel.x))
+        let rows = firstRow ..< max(firstRow, min(source.height, area.bottom - cel.y))
         let opacity = Float(cel.opacity) / 255.0 * Float(layers[cel.layer].opacity) / 255.0
         var blender = Blender(opacity: opacity, mode: mode)
         let pixels = source.pixels
@@ -113,7 +155,7 @@ extension LoomAsepriteDocument {
         case 32:
             for row in rows {
                 var from = (row * source.width + columns.lowerBound) * 4
-                var to = (cel.y + row) * width + cel.x + columns.lowerBound
+                var to = (cel.y + row - area.top) * area.width + cel.x + columns.lowerBound - area.left
                 for _ in columns {
                     let alpha = pixels[from + 3]
                     if alpha != 0 {
@@ -127,7 +169,7 @@ extension LoomAsepriteDocument {
         case 16:
             for row in rows {
                 var from = (row * source.width + columns.lowerBound) * 2
-                var to = (cel.y + row) * width + cel.x + columns.lowerBound
+                var to = (cel.y + row - area.top) * area.width + cel.x + columns.lowerBound - area.left
                 for _ in columns {
                     let alpha = pixels[from + 1]
                     if alpha != 0 { canvas[to] = blender.draw(UInt32(pixels[from]) * 0x0101_0100 | UInt32(alpha), over: canvas[to]) }
@@ -138,7 +180,7 @@ extension LoomAsepriteDocument {
         case 8:
             for row in rows {
                 var from = row * source.width + columns.lowerBound
-                var to = (cel.y + row) * width + cel.x + columns.lowerBound
+                var to = (cel.y + row - area.top) * area.width + cel.x + columns.lowerBound - area.left
                 for _ in columns {
                     let color = colors[Int(pixels[from])]
                     if color != 0 { canvas[to] = blender.draw(color, over: canvas[to]) }
@@ -156,6 +198,27 @@ extension LoomAsepriteDocument {
             guard index < palette.count, index != transparent, palette[index] & 0xFF != 0 else { return 0 }
             return palette[index]
         }
+    }
+}
+
+private struct CompositeRect: Equatable {
+    static let empty = CompositeRect(left: 0, top: 0, right: 0, bottom: 0)
+    var left: Int
+    var top: Int
+    var right: Int
+    var bottom: Int
+
+    var isEmpty: Bool { right <= left || bottom <= top }
+    var width: Int { max(0, right - left) }
+    var height: Int { max(0, bottom - top) }
+
+    mutating func include(_ other: CompositeRect) {
+        guard !other.isEmpty else { return }
+        if isEmpty { self = other; return }
+        left = min(left, other.left)
+        top = min(top, other.top)
+        right = max(right, other.right)
+        bottom = max(bottom, other.bottom)
     }
 }
 
