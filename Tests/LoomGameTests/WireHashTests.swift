@@ -39,4 +39,18 @@ final class WireHashTests: XCTestCase {
         XCTAssertEqual(LoomBase64.decode("AA=="), Data([0]))
         XCTAssertEqual(LoomBase64.decode("+/+/"), Data([0xFB, 0xFF, 0xBF]))
     }
+
+    func testBase64CanonicalPaddingAndMalformedInput() {
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+        for (index, letter) in alphabet.enumerated() {
+            let two = "A" + String(letter) + "=="
+            let one = "AA" + String(letter) + "="
+            XCTAssertEqual(LoomBase64.decode(two) != nil, index % 16 == 0, two)
+            XCTAssertEqual(LoomBase64.decode(one) != nil, index % 4 == 0, one)
+        }
+        for text in ["AAAA====", "AA==AA==", "AA==AAAA", "AAAA\nAAA", "AAA\0AAAA",
+                     "AAéA", "A😀A", "AAAA====AAAA", "AAAA====="] {
+            XCTAssertNil(LoomBase64.decode(text), text)
+        }
+    }
 }
