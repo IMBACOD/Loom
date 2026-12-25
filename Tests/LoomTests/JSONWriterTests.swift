@@ -54,6 +54,18 @@ final class JSONWriterTests: XCTestCase {
         for index in 0..<4_000 { check(value(&random, index % 5), "\(index)") }
     }
 
+    func testLongStringsAndCutoffKeepTheBytesOfFoundation() {
+        for size in 0...40 {
+            for part in ["a", "/", "\\", "\"", "\n", "\t", "é", "Привет", "😀", "\u{7f}", "\u{85}", "\u{2028}", "\u{fffd}"] {
+                let text = String(repeating: "a", count: size) + part + String(repeating: part, count: size)
+                check(.string(text))
+                check(.record(["value": .string(text)]))
+            }
+        }
+        let url = "https://t.me/channel/123?a=b&c=d"
+        check(.list(Array(repeating: .string(url), count: 100)))
+    }
+
     func testEveryNumberHasTheBytesOfFoundation() throws {
         for number in doubles { check(.list([.double(number), .double(-number)]), "\(number)") }
         for number in [Int.min, Int.min + 1, -10, -1, 0, 9, 10, 99, 100, Int.max] {
