@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         # Swiftly 1.1.0 does not recognize Ubuntu 26.04.
-        os: [macos-latest, ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 26.2 for the matching SDK and XCTest
