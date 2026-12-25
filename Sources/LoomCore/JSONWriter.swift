@@ -123,6 +123,10 @@ struct LoomJSONWriter {
     }
 
     mutating func write(_ text: String) {
+        if #available(macOS 26, iOS 26, *), text.utf8.count >= 16 {
+            writeSpan(text)
+            return
+        }
         bytes.append(UInt8(ascii: "\""))
         let start = bytes.count
         bytes += text.utf8
@@ -134,6 +138,64 @@ struct LoomJSONWriter {
             escape(rest)
         }
         bytes.append(UInt8(ascii: "\""))
+    }
+
+    @available(macOS 26, iOS 26, *)
+    private mutating func writeSpan(_ text: String) {
+        bytes.append(UInt8(ascii: "\""))
+        let view = text.utf8
+        let data = view.span
+        var start = 0
+        while start < data.count && !Self.isSpecial(data[start]) { start += 1 }
+        if start == data.count {
+            bytes.append(contentsOf: text.utf8)
+        } else {
+            append(data.extracting(0..<start))
+            escapeSpan(data.extracting(start..<data.count))
+        }
+        bytes.append(UInt8(ascii: "\""))
+    }
+    @available(macOS 26, iOS 26, *)
+    private mutating func append(_ source: Span<UInt8>) {
+        for i in 0..<source.count { bytes.append(source[i]) }
+    }
+    @available(macOS 26, iOS 26, *)
+    private mutating func escapeSpan(_ text: Span<UInt8>) {
+        var copied = 0
+        for at in 0..<text.count where Self.isSpecial(text[at]) {
+            let byte = text[at]
+            #if canImport(Darwin)
+            switch byte {
+            case 0..<9, 11, 12, 14..<0x20, 0x7f: needsFoundation = true
+            case 0xc2:
+                if text[at + 1] < 0xa0 { needsFoundation = true }
+                continue
+            case 0xe2:
+                if text[at + 1] == 0x80, text[at + 2] == 0xa8 || text[at + 2] == 0xa9 { needsFoundation = true }
+                continue
+            case 0xef:
+                if text[at + 1] == 0xbf, text[at + 2] == 0xbd { needsFoundation = true }
+                continue
+            default: break
+            }
+            #endif
+            append(text.extracting(copied..<at))
+            copied = at + 1
+            bytes.append(UInt8(ascii: "\\"))
+            switch byte {
+            case 8: bytes.append(UInt8(ascii: "b"))
+            case 9: bytes.append(UInt8(ascii: "t"))
+            case 10: bytes.append(UInt8(ascii: "n"))
+            case 12: bytes.append(UInt8(ascii: "f"))
+            case 13: bytes.append(UInt8(ascii: "r"))
+            case 0..<0x20:
+                bytes += "u00".utf8
+                bytes.append(Self.hex[Int(byte >> 4)])
+                bytes.append(Self.hex[Int(byte & 15)])
+            default: bytes.append(byte)
+            }
+        }
+        append(text.extracting(copied..<text.count))
     }
 
     private static func isSpecial(_ byte: UInt8) -> Bool {
