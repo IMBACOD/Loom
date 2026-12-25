@@ -124,14 +124,14 @@ struct LoomJSONWriter {
 
     mutating func write(_ text: String) {
         bytes.append(UInt8(ascii: "\""))
-        let start = bytes.count
-        bytes += text.utf8
-        var at = start
-        while at < bytes.count, !Self.isSpecial(bytes[at]) { at += 1 }
-        if at < bytes.count {
-            let rest = Array(bytes[at...])
-            bytes.removeSubrange(at...)
-            escape(rest)
+        var str = text
+        str.withUTF8 { data in
+            var start = 0
+            while start < data.count && !Self.isSpecial(data[start]) { start += 1 }
+            bytes.append(contentsOf: data[..<start])
+            if start < data.count {
+                escape(UnsafeBufferPointer(rebasing: data[start...]))
+            }
         }
         bytes.append(UInt8(ascii: "\""))
     }
@@ -143,7 +143,7 @@ struct LoomJSONWriter {
         return byte < 0x20 || byte == UInt8(ascii: "\"") || byte == UInt8(ascii: "/") || byte == UInt8(ascii: "\\")
     }
 
-    private mutating func escape(_ text: [UInt8]) {
+    private mutating func escape(_ text: UnsafeBufferPointer<UInt8>) {
         var copied = 0
         for at in text.indices where Self.isSpecial(text[at]) {
             let byte = text[at]
