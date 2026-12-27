@@ -335,6 +335,81 @@ for line in sys.stdin:
             self.assertEqual(run("--all"), ["after.loom", "before.loom", "unrelated.loom"])
             self.assertEqual(run("--list", "before.loom,after.loom"), ["before.loom", "after.loom"])
             self.assertEqual(run("--changed", "HEAD"), ["after.loom", "before.loom"])
+    def test_changed_selection_is_relative_to_the_nested_project(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            project = root / "apps" / "example"
+            project.mkdir(parents=True)
+            for name in ("before.loom", "after.loom", "unrelated.loom"):
+                (project / name).write_text('Text("Title")', encoding="utf-8")
+            (project / "uses-before.loom").write_text('import old from "before.loom"\nText("Before")', encoding="utf-8")
+            (project / "uses-after.loom").write_text('import new from "after.loom"\nText("After")', encoding="utf-8")
+            (project / "before.mock.json").write_text('{"state":{"mode":1}}', encoding="utf-8")
+            outside = root / "outside.loom"
+            outside.write_text('Text("Outside")', encoding="utf-8")
+            git = self.prepare_git(root)
+            args = argparse.Namespace(list=None, changed="HEAD")
+
+            def selected():
+                return [name for name, _ in sweep.documents(project, None, args)]
+
+            self.assertEqual(selected(), [])
+            outside.write_text('Text("Changed")', encoding="utf-8")
+            self.assertEqual(selected(), [])
+            (project / "before.loom").write_text('Text("Changed")', encoding="utf-8")
+            self.assertEqual(selected(), ["before.loom", "uses-before.loom"])
+            git("add", "apps/example/before.loom")
+            self.assertEqual(selected(), ["before.loom", "uses-before.loom"])
+            git("checkout", "HEAD", "--", "apps/example/before.loom")
+            (project / "before.mock.json").write_text('{"state":{"mode":2}}', encoding="utf-8")
+            self.assertEqual(selected(), ["before.loom", "uses-before.loom"])
+            git("checkout", "HEAD", "--", "apps/example/before.mock.json")
+            git("mv", "apps/example/before.mock.json", "apps/example/after.mock.json")
+            self.assertEqual(selected(), ["after.loom", "before.loom", "uses-after.loom", "uses-before.loom"])
+            git("reset", "--hard", "HEAD")
+            (project / "before.loom").unlink()
+            (project / "new.loom").write_text('Text("Added")', encoding="utf-8")
+            self.assertEqual(selected(), ["new.loom", "uses-before.loom"])
+
+    def test_changed_cli_visits_tracked_and_untracked_nested_project_screens(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve() / "repo"
+            project = root / "apps" / "example"
+            project.mkdir(parents=True)
+            visits = Path(folder) / "visited.txt"
+            fixture = """
+import json, os, sys
+from pathlib import Path
+with Path(os.environ["SURVEY_VISITS"]).open("a", encoding="utf-8") as output:
+    print(Path(__file__).name, file=output)
+for line in sys.stdin:
+    json.loads(line)
+    print(json.dumps(dict(rows=[], missing=[], findings=[], changed=[], events=[], calls=[], sample={}, frames=[])), flush=True)
+"""
+            for name in ("tracked.loom", "unrelated.loom"):
+                (project / name).write_text(fixture, encoding="utf-8")
+            self.prepare_git(root)
+
+            def run(cwd, selection):
+                visits.write_text("", encoding="utf-8")
+                command = [sys.executable, "-B", str(Path(__file__).with_name("drive.py").resolve()),
+                           selection, "--cases", "default", "--open-only", "--json", "--jobs", "1"]
+                result = subprocess.run(command, cwd=cwd, capture_output=True, encoding="utf-8", timeout=20,
+                                        env={**os.environ, "LOOM_DESKTOP": sys.executable, "SURVEY_VISITS": str(visits)})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                screens = visits.read_text(encoding="utf-8").splitlines()
+                self.assertEqual((report["screens"], report["cases"], report["findings"]), (len(screens), len(screens), 0))
+                return screens
+
+            self.assertEqual(run(project, "--changed"), [])
+            (project / "tracked.loom").write_text(fixture + "\n# edit", encoding="utf-8")
+            self.assertEqual(run(root, "--changed"), ["tracked.loom"])
+            self.assertEqual(run(project, "--all"), ["tracked.loom", "unrelated.loom"])
+            self.assertEqual(run(project, "--changed"), ["tracked.loom"])
+            (project / "new.loom").write_text(fixture, encoding="utf-8")
+            self.assertEqual(run(project, "--changed"), ["new.loom", "tracked.loom"])
+
     def test_survey_exercises_each_repeated_visible_id(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

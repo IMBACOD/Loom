@@ -60,7 +60,7 @@ def documents(root, host, args):
         def git(*parts):
             raw = subprocess.check_output(["git", "-C", root, *parts])
             return {p for p in raw.decode("utf-8").split("\0") if p}
-        changes = git("diff", "--no-renames", "--name-only", "-z", "--end-of-options", args.changed, "--")
+        changes = git("diff", "--relative", "--no-renames", "--name-only", "-z", "--end-of-options", args.changed, "--")
         changes |= git("ls-files", "-zo", "--exclude-standard")
         if not any("LoomTelegram/Resources/" in p or p.endswith("/Localizable.strings") or
                    (host and p == "tools/loom/theme/themes.json") for p in changes) and not (
