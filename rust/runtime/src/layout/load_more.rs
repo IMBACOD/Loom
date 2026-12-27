@@ -51,6 +51,8 @@ struct Target {
 pub(crate) struct LoadMore {
     used: Option<bool>,
     seen: Option<[u64; 5]>,
+    source_shape: Option<[u64; 3]>,
+    indices: Vec<usize>,
     gates: Map<String, Gate>,
     scrolls: Vec<Scroll>,
     targets: Vec<Target>,
@@ -193,16 +195,35 @@ impl PageLayout {
         if std::mem::replace(&mut self.load_more.seen, stamp) == stamp {
             return Ok(());
         }
+        let shape = Some(self.shape());
+        let refresh = self.load_more.source_shape.take() != shape;
+        let mut indices = std::mem::take(&mut self.load_more.indices);
         let mut found = Vec::new();
         let mut offers = Vec::new();
-        for (index, node) in session.instances().iter().enumerate() {
+        let mut visit = |index: usize| -> Result<bool> {
+            let node = &session.instances()[index];
             let properties = node.properties.slice(session.properties()).unwrap_or_default();
-            let Some(property) = properties.iter().rev().find(|property| property.key == LOAD_MORE) else { continue };
-            let Some(element) = self.element(index).filter(|_| property.value != Value::Null) else { continue };
-            let Some(scroll) = self.loading_scroll(element) else { continue };
+            let Some(property) = properties.iter().rev().find(|property| property.key == LOAD_MORE) else { return Ok(false) };
+            let Some(element) = self.element(index).filter(|_| property.value != Value::Null) else { return Ok(true) };
+            let Some(scroll) = self.loading_scroll(element) else { return Ok(true) };
             found.push((node.identity, self.identity(scroll)));
             offers.push((element, scroll, Offer::read(session.values(), property.value)?));
+            Ok(true)
+        };
+        if refresh {
+            indices.clear();
+            for index in 0..session.instances().len() {
+                if visit(index)? {
+                    indices.push(index);
+                }
+            }
+        } else {
+            for &index in &indices {
+                visit(index)?;
+            }
         }
+        self.load_more.source_shape = shape;
+        self.load_more.indices = indices;
         let mut tracker = std::mem::take(&mut self.load_more);
         if !found.iter().copied().eq(tracker.targets.iter().map(|target| (target.id, target.scroll))) {
             tracker.settle(found);

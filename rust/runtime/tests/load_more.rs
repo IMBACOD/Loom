@@ -95,3 +95,33 @@ fn a_page_shows_the_place_it_scrolls_itself_to_in_the_same_frame() {
     assert_eq!(shown.layout.layout.offset(find(Kind::Scroll)).y, 120.);
     assert_eq!(shown.layout.layout.n(find(Kind::Rect)).frame.height, 121.);
 }
+
+#[test]
+fn scroll_only_frames_keep_pagination_and_new_rows_refresh_it() {
+    use loom_runtime::{binary::DecodeProfile, document::decode, model::SlotId};
+    let hex = include_str!("fixtures/load-more.txt").trim();
+    let data: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i+2],16).unwrap()).collect();
+    let doc = decode(&data, DecodeProfile::Bundled).unwrap();
+    let size = doc.slots.iter().position(|slot| doc.constants.string(slot.name) == Some("size")).unwrap() as u32;
+    let surface = Surface { viewport: Size { width: 320., height: 150. }, ..Surface::default() };
+    let page = Page::open_bytes(&data, Trust::App, &[(SlotId(size), Input::Int(1000))], &[], surface, &mut Host).unwrap();
+    let shown = page.snapshot().unwrap();
+    let scroll = (0..shown.session.instances().len())
+        .find(|&i| shown.layout.element(i).is_some_and(|e| shown.layout.layout.n(e).kind == Kind::Scroll))
+        .unwrap() as u32;
+    let mut list = List { page, surface, scroll };
+    let asked = |size| vec![("list".to_owned(), size)];
+    for i in 0..256 {
+        assert!(list.asks(&[], if i / 8 % 2 == 0 { 8. } else { -8. }).is_empty());
+    }
+    assert!(list.asks(&[], 30000.).is_empty());
+    assert_eq!(list.asks(&[], 0.), asked(1000));
+    assert!(list.asks(&[], 0.).is_empty());
+    assert!(list.asks(&[Event::Handler("arrive", &[Input::Int(40)])], 0.).is_empty());
+    assert!(list.asks(&[], 0.).is_empty());
+    assert!(list.asks(&[], 30000.).is_empty());
+    assert_eq!(list.asks(&[], 0.), asked(1040));
+    assert!(list.asks(&[Event::Handler("finish", &[])], 0.).is_empty());
+    assert!(list.asks(&[], 2000.).is_empty());
+    assert!(list.asks(&[], 0.).is_empty());
+}
