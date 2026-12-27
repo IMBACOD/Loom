@@ -4,9 +4,12 @@ import os
 from pathlib import Path
 from statistics import median
 import subprocess
+import threading
 
 from corpus import OUT, ROOT
 from replay import host_environment
+
+OPEN_TIMEOUT = 60
 
 
 def windows_resident_bytes(pid):
@@ -63,7 +66,21 @@ def measure_rust(rust, bundle, env):
     command = [rust, bundle, "measure", bundle / "hosts", bundle / "projection"]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env) as process:
         try:
-            opened = process.stdout.readline().strip()
+            expired = threading.Event()
+
+            def stop():
+                expired.set()
+                process.kill()
+
+            timer = threading.Timer(OPEN_TIMEOUT, stop)
+            timer.start()
+            try:
+                opened = process.stdout.readline().strip()
+            finally:
+                timer.cancel()
+                timer.join()
+            if expired.is_set():
+                raise subprocess.TimeoutExpired(command, OPEN_TIMEOUT)
             if not opened:
                 raise RuntimeError("Rust could not open the list")
             rss = resident_bytes(process.pid)

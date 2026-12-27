@@ -27,6 +27,31 @@ class Benchmark(unittest.TestCase):
         self.assertGreater(int(rss), 0)
         self.assertEqual(idle, "1\tidle\t200\t0")
 
+    def test_opening_deadline_kills_and_reaps_the_child(self):
+        popen = subprocess.Popen
+        children = []
+
+        def track(*args, **kwargs):
+            child = popen(*args, **kwargs)
+            children.append(child)
+            return child
+
+        with tempfile.TemporaryDirectory() as folder:
+            bundle = Path(folder)
+            (bundle / "__main__.py").write_text(
+                'import time\n'
+                'time.sleep(1)\n'
+                'print("0\\topen default\\t100", flush=True)\n'
+                'assert input() == ""\n'
+                'print("1\\tidle\\t200")\n',
+                encoding="utf-8",
+            )
+            with patch("bench.OPEN_TIMEOUT", 0.15, create=True), patch("bench.subprocess.Popen", side_effect=track):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    measure_rust(sys.executable, bundle, os.environ)
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].poll())
+
     def test_posix_converts_ps_kib_to_bytes(self):
         with patch("bench.os.name", "posix"), patch("bench.subprocess.check_output", return_value=b" 2048\n") as ps:
             rss = resident_bytes(123)
