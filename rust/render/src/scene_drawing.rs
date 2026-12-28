@@ -9,6 +9,9 @@ use loom_runtime::layout::tree::{Kind, bit};
 #[path = "scene_controls.rs"]
 mod scene_controls;
 
+#[path = "scene_replicas.rs"]
+mod replicas;
+
 #[derive(Default)]
 pub struct SceneDrawing {
     pub content: Display,
@@ -51,6 +54,7 @@ fn group(effect: Effect, start: usize, viewport: Frame) -> Result<Layer, Error> 
         Effect::Clip(shell) => clip(shell),
         Effect::Composite(bounds) => Layer::Composite(bounds),
         Effect::Opacity(alpha) => Layer::Opacity(alpha as f32),
+        Effect::Replica { .. } | Effect::Replicate { .. } => Layer::Opacity(1.),
         Effect::Blur(radius) => Layer::Blur(radius as f32),
         Effect::Transform(t) => Layer::Transform(crate::geometry::Affine {
             a: t.a,
@@ -141,6 +145,7 @@ impl SceneDrawing {
         let fields = super::scene_content::FieldLabels::read(scene, display)?;
         let mut drawing = Self::default();
         let mut following = Vec::new();
+        let mut replicas = replicas::Copies::default();
         let mut extra_stencils: Vec<(usize, Vec<Command>)> = Vec::new();
         let mut anchors = super::scene_strokes::PathAnchors::default();
         let mut glass_index = 0usize;
@@ -252,6 +257,7 @@ impl SceneDrawing {
                     following.push((at, rim));
                 }
             }
+            let (path_start, quad_start) = (drawing.paths.paths.len(), drawing.quads.len());
             let cmd = match step {
                 Step::Group {
                     effect: Effect::TextReveal { frame, .. },
@@ -601,6 +607,7 @@ impl SceneDrawing {
                 Step::Group { effect, end } => {
                     let layer = group(effect, at, viewport)?;
                     let index = drawing.layers.len() as u32;
+                    replicas.record(index, effect, at, end as usize);
                     drawing.layers.push(layer);
                     Command::Group {
                         layer: index,
@@ -1406,6 +1413,7 @@ impl SceneDrawing {
                 }
                 _ => return Err(Error::Effect),
             };
+            replicas.colors(&drawing, step, at, path_start, quad_start);
             drawing.commands.push(cmd);
         }
         if !following.is_empty()
@@ -1423,9 +1431,10 @@ impl SceneDrawing {
                 &extra_stencils,
             )?;
         }
-        drawing
-            .list()
-            .validate_layers(drawing.content.layers.len())?;
+        drawing.list().validate_layers(drawing.content.layers.len())?;
+        if replicas.expand(&mut drawing)? {
+            drawing.list().validate_layers(drawing.content.layers.len())?;
+        }
         Ok(drawing)
     }
 
