@@ -1,0 +1,46 @@
+name: SVG gradient interpolation regression QA
+on:
+  push:
+    branches:
+      - ci/svg-color-interpolation-20261231
+    paths:
+      - '.github/workflows/svg-color-interpolation-qa.yml'
+permissions:
+  contents: read
+jobs:
+  svg:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Confirm source revision and runner
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          rustc --version
+          cargo --version
+          git diff --exit-code 9337099d4218ce8dec591dc857a4f1e6ee7cd072 HEAD -- rust/svg
+      - name: Prove regression on stock code
+        shell: bash
+        run: |
+          set -euo pipefail
+          path=rust/svg/src/gradients.rs
+          trap 'git show HEAD:"$path" > "$path"' EXIT
+          git show 420121915f851ab9aa34a0a2a688ba6709769722:"$path" > "$path"
+          cargo test --manifest-path rust/Cargo.toml --release --locked -p loom-svg --test color_style_spec gradient_color_interpolation_explicit_values_still_override -- --exact --nocapture
+          set +e
+          cargo test --manifest-path rust/Cargo.toml --release --locked -p loom-svg --test color_style_spec gradient_color_interpolation_unset_inherits_the_parent -- --exact --nocapture 2>&1 | tee /tmp/svg-stock.log
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -ne 0
+          grep -F 'test gradient_color_interpolation_unset_inherits_the_parent ... FAILED' /tmp/svg-stock.log
+          grep -F '0 passed; 1 failed' /tmp/svg-stock.log
+      - name: Validate candidate and SVG suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- rust/svg
+          cargo test --manifest-path rust/Cargo.toml --release --locked -p loom-svg -- --nocapture
