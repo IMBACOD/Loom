@@ -236,11 +236,11 @@ pub fn diagnostic_ranges(
 
 pub fn error_range(line: &str, column: u32) -> std::ops::Range<usize> {
     let (mut units, mut current) = (0, 1);
-    let mut rest = loom_strings::characters(line).skip_while(|character| {
+    let mut rest = columns(line).skip_while(|character| {
         let is_before = current < column as usize;
         if is_before {
             units += character.encode_utf16().count();
-            current += columns(character).count();
+            current += 1;
         }
         is_before
     });
