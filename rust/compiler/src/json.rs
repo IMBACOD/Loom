@@ -659,6 +659,45 @@ mod tests {
     }
 
     #[test]
+    #[ignore]
+    fn bench_json_duplicate_lookup() {
+        use std::{hint::black_box, time::Instant};
+        let unique = ascii_object(8191);
+        let short = ascii_object(5);
+        let medium = ascii_object(24);
+        let boundary = ascii_object(64);
+        let repeated = format!("{{{}\"000\":0}}", "\"000\":0,".repeat(8190));
+        let mut many_repeated = ascii_object(128);
+        many_repeated.pop();
+        many_repeated.push_str(&format!("{},\"000\":0}}", ",\"000\":0".repeat(8191-128-1)));
+        let mut mixed = ascii_object(4096);
+        mixed.pop();
+        mixed.push_str(r#", "é":1, "e\u0301":2}"#);
+        for (name, src, iters, expected) in [
+            ("short", short, 20000, 5),
+            ("medium", medium, 5000, 24),
+            ("boundary", boundary, 2000, 64),
+            ("repeated", repeated, 100, 1),
+            ("many_repeated", many_repeated, 100, 128),
+            ("unique", unique, 5, 8191),
+            ("mixed", mixed, 10, 4097),
+        ] {
+            let warm = parse(&src).unwrap();
+            assert_eq!(warm.as_record().unwrap().len(), expected);
+            let mut samples = Vec::new();
+            for _ in 0..5 {
+                let start = Instant::now();
+                for _ in 0..iters {
+                    black_box(parse(black_box(&src)).unwrap());
+                }
+                samples.push(start.elapsed().as_secs_f64() * 1000.0 / iters as f64);
+            }
+            samples.sort_by(f64::total_cmp);
+            eprintln!("JSON_BENCH {name} {} {:.6} {:?}", src.len(), samples[2], samples);
+        }
+    }
+
+    #[test]
     fn long_doubles_are_written_as_the_mac_does() {
         for (number, text) in [
             (33.34, "33.340000000000003"),
