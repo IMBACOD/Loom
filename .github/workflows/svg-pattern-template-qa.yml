@@ -1,0 +1,46 @@
+name: SVG pattern template regression QA
+on:
+  push:
+    branches:
+      - ci/svg-pattern-template-20261231
+    paths:
+      - '.github/workflows/svg-pattern-template-qa.yml'
+permissions:
+  contents: read
+jobs:
+  svg:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Confirm source revision and runner
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          rustc --version
+          cargo --version
+          git diff --exit-code 73baf08916900b7ad3873349dff7fd762df1764a HEAD -- rust/svg
+      - name: Prove regression on stock code
+        shell: bash
+        run: |
+          set -euo pipefail
+          path=rust/svg/src/patterns.rs
+          trap 'git show HEAD:"$path" > "$path"' EXIT
+          git show a6ec5036a0a4736de898e81fb9ccaa0fc1609f2d:"$path" > "$path"
+          cargo test --manifest-path rust/Cargo.toml --release --locked -p loom-svg --test spec_batch_2 pattern_template_real_children_still_override -- --exact --nocapture
+          set +e
+          cargo test --manifest-path rust/Cargo.toml --release --locked -p loom-svg --test spec_batch_2 pattern_template_skips_descriptive_children -- --exact --nocapture 2>&1 | tee /tmp/svg-stock.log
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -ne 0
+          grep -F 'test pattern_template_skips_descriptive_children ... FAILED' /tmp/svg-stock.log
+          grep -F '0 passed; 1 failed' /tmp/svg-stock.log
+      - name: Validate candidate and SVG suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- rust/svg
+          cargo test --manifest-path rust/Cargo.toml --release --locked -p loom-svg -- --nocapture
