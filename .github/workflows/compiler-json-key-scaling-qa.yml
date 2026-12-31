@@ -1,0 +1,72 @@
+name: JSON object key lookup scaling QA
+on:
+  push:
+    branches:
+      - ci/compiler-json-key-scaling-20261231
+    paths:
+      - '.github/workflows/compiler-json-key-scaling-qa.yml'
+permissions:
+  contents: read
+jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Confirm exact revision
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          rustc --version
+          cargo --version
+          git diff --exit-code e3f494119bd70ee9b386c93368ca421558748e37 HEAD -- rust/compiler
+      - name: Compile identical test and benchmark fixtures against stock and candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          path=rust/compiler/src/json.rs
+          trap 'git show HEAD:"$path" > "$path"' EXIT
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("rust/compiler/src/json.rs")
+          s=p.read_text()
+          a="let repeated = if key.is_ascii() && canonical_keys.is_none() && fields.len() < 32 {"
+          b="let repeated = if key.is_ascii() && canonical_keys.is_none() {"
+          assert s.count(a) == 1
+          p.write_text(s.replace(a,b))
+          PY
+          copy_binary() {
+            local label=$1
+            cargo test --manifest-path rust/Cargo.toml --release --locked -p loom-compiler --lib --no-run --message-format=json > "/tmp/$label.json"
+            python3 - "$label" <<'PY'
+          import json, shutil, sys
+          label=sys.argv[1]
+          objects=[json.loads(line) for line in open("/tmp/"+label+".json")]
+          paths=[x["executable"] for x in objects if x.get("reason")=="compiler-artifact" and x.get("target",{}).get("name")=="loom_compiler" and x.get("profile",{}).get("test") and x.get("executable")]
+          assert len(paths)==1, paths
+          shutil.copy2(paths[0],"/tmp/"+label+"-tests")
+          PY
+          }
+          copy_binary stock
+          git show HEAD:"$path" > "$path"
+          git diff --exit-code -- rust/compiler
+          copy_binary candidate
+          test -x /tmp/stock-tests
+          test -x /tmp/candidate-tests
+      - name: Run complete compiler lib tests on both versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          /tmp/stock-tests --test-threads=1
+          /tmp/candidate-tests --test-threads=1
+      - name: Paired native benchmark ABBA
+        shell: bash
+        run: |
+          set -euo pipefail
+          for label in stock candidate candidate stock; do
+            echo "JSON BENCHMARK $label"
+            "/tmp/$label-tests" --ignored --exact json::tests::bench_json_duplicate_lookup --nocapture --test-threads=1
+          done
