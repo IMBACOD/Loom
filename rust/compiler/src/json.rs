@@ -127,7 +127,7 @@ impl<'a> Reader<'a> {
             self.skip_whitespace();
             self.expect(b':')?;
             let value = self.value(depth - 1)?;
-            let repeated = if key.is_ascii() && canonical_keys.is_none() {
+            let repeated = if key.is_ascii() && canonical_keys.is_none() && fields.len() < 32 {
                 fields.iter().any(|(k, _)| **k == *key)
             } else {
                 let keys = canonical_keys.get_or_insert_with(|| {
