@@ -611,6 +611,53 @@ pub fn matches(value: &Value, schema: &Value, depth: isize) -> bool {
 mod tests {
     use super::*;
 
+    fn ascii_object(n: usize) -> String {
+        const ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+        let mut out = String::from("{");
+        for i in 0..n {
+            if i != 0 { out.push(','); }
+            out.push('"');
+            for digit in [i / 1296 % 36, i / 36 % 36, i % 36] {
+                out.push(ALPHABET[digit] as char);
+            }
+            out.push_str("\":0");
+        }
+        out.push('}');
+        out
+    }
+
+    #[test]
+    fn large_objects_keep_first_key_and_unicode_equivalence() {
+        for n in [0, 1, 12, 31, 32, 33, 64, 8191] {
+            let source = ascii_object(n);
+            assert!(source.len() <= BYTE_LIMIT);
+            let value = parse(&source).unwrap();
+            assert_eq!(value.as_record().unwrap().len(), n);
+            assert_eq!(read(source.as_bytes(), NODE_LIMIT, DEPTH_LIMIT, true), Some(value));
+        }
+        assert!(parse(&ascii_object(8192)).is_none());
+        for n in [1, 12, 31, 32, 33, 64] {
+            let mut source = ascii_object(n);
+            source.pop();
+            source.push_str(r#", "000":7,"K":1,"\u212a":2,"e\u0301":3,"\u00e9":4,"nested":{"000":8,"000":9}}"#);
+            let value = parse(&source).unwrap();
+            let record = value.as_record().unwrap();
+            assert_eq!(record.len(), n + 3);
+            assert_eq!(record.get("000"), Some(&Value::Int(0)));
+            assert_eq!(record.get("K"), Some(&Value::Int(1)));
+            assert_eq!(record.get("é"), Some(&Value::Int(3)));
+            assert_eq!(record.get("nested").unwrap().as_record().unwrap().get("000"), Some(&Value::Int(8)));
+            assert!(read(source.as_bytes(), NODE_LIMIT, DEPTH_LIMIT, true).is_none());
+            assert!(read_exact(source.as_bytes(), NODE_LIMIT, DEPTH_LIMIT, true).is_none());
+        }
+        let reverse = r#"{"\u212a":1,"K":2,"\u00e9":3,"e\u0301":4}"#;
+        let value = parse(reverse).unwrap();
+        let record = value.as_record().unwrap();
+        assert_eq!(record.len(), 2);
+        assert_eq!(record.get("K"), Some(&Value::Int(1)));
+        assert_eq!(record.get("é"), Some(&Value::Int(3)));
+    }
+
     #[test]
     fn long_doubles_are_written_as_the_mac_does() {
         for (number, text) in [
