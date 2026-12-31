@@ -1,0 +1,46 @@
+name: Compiler diagnostic source columns QA
+on:
+  push:
+    branches:
+      - ci/compiler-diagnostic-columns-20261231
+    paths:
+      - '.github/workflows/compiler-diagnostic-columns-qa.yml'
+permissions:
+  contents: read
+jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Confirm source revision and runner
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          rustc --version
+          cargo --version
+          git diff --exit-code 83724b853f1600bed4e126aa7b2e7de53637f64c HEAD -- rust/compiler
+      - name: Prove regression on stock code
+        shell: bash
+        run: |
+          set -euo pipefail
+          path=rust/compiler/src/text.rs
+          trap 'git show HEAD:"$path" > "$path"' EXIT
+          git show 668de79cde30bccbf49f914f57b15288aa31af25:"$path" > "$path"
+          cargo test --manifest-path rust/Cargo.toml --release --locked -p loom-compiler --lib text::tests::diagnostic_ranges_keep_ordinary_utf16_spans -- --exact --nocapture
+          set +e
+          cargo test --manifest-path rust/Cargo.toml --release --locked -p loom-compiler --lib text::tests::lexer_diagnostics_use_exact_source_columns -- --exact --nocapture 2>&1 | tee /tmp/compiler-stock.log
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -ne 0
+          grep -F 'test text::tests::lexer_diagnostics_use_exact_source_columns ... FAILED' /tmp/compiler-stock.log
+          grep -F '0 passed; 1 failed' /tmp/compiler-stock.log
+      - name: Validate candidate and compiler suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- rust/compiler
+          cargo test --manifest-path rust/Cargo.toml --release --locked -p loom-compiler --lib -- --nocapture
